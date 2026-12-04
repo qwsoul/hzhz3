@@ -15,13 +15,23 @@ enum BlockType: Int, CaseIterable {
     var title: String { ["Трава", "Земля", "Камень", "Дерево", "Алмаз", "Листва"][rawValue] }
     var swiftColor: Color {
         [
-            Color(red: 0.30, green: 0.68, blue: 0.32),
-            Color(red: 0.55, green: 0.38, blue: 0.24),
-            Color(red: 0.52, green: 0.55, blue: 0.60),
-            Color(red: 0.68, green: 0.48, blue: 0.26),
-            Color(red: 0.22, green: 0.78, blue: 0.92),
-            Color(red: 0.18, green: 0.52, blue: 0.22)
+            Color(red: 0.28, green: 0.68, blue: 0.30),
+            Color(red: 0.54, green: 0.37, blue: 0.23),
+            Color(red: 0.50, green: 0.53, blue: 0.58),
+            Color(red: 0.66, green: 0.46, blue: 0.25),
+            Color(red: 0.20, green: 0.78, blue: 0.92),
+            Color(red: 0.16, green: 0.50, blue: 0.20)
         ][rawValue]
+    }
+    var rgb: (Float, Float, Float) {
+        switch self {
+        case .grass: return (0.28, 0.68, 0.30)
+        case .dirt: return (0.54, 0.37, 0.23)
+        case .stone: return (0.50, 0.53, 0.58)
+        case .wood: return (0.66, 0.46, 0.25)
+        case .diamond: return (0.20, 0.78, 0.92)
+        case .leaves: return (0.16, 0.50, 0.20)
+        }
     }
     var uiColor: UIColor { UIColor(swiftColor) }
 }
@@ -40,7 +50,7 @@ struct RootView: View {
                 VStack(spacing: 22) {
                     VStack(spacing: 6) {
                         Text("PocketCraft").font(.system(size: 38, weight: .bold, design: .rounded)).foregroundColor(.white)
-                        Text("Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
+                        Text("Chunk Engine 31×31 • Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
                     }
                     HStack(spacing: 12) {
                         Button(action: { flatWorld.toggle() }) {
@@ -80,7 +90,7 @@ struct WorldViewRepresentable: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleHold(_:)))
         hold.minimumPressDuration = 0.25
-        hold.allowableMovement = 12 // Сдвинул палец > 12px -> это поворот камеры, а не удержание!
+        hold.allowableMovement = 12
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         
         view.addGestureRecognizer(tap)
@@ -99,9 +109,7 @@ struct WorldViewRepresentable: UIViewRepresentable {
         var currentHoldLoc: CGPoint = .zero
         
         init(_ parent: WorldViewRepresentable) { self.parent = parent }
-        
         @objc func handleTap(_ g: UITapGestureRecognizer) { parent.onTap(g.location(in: g.view)) }
-        
         @objc func handleHold(_ g: UILongPressGestureRecognizer) {
             currentHoldLoc = g.location(in: g.view)
             if g.state == .began {
@@ -112,11 +120,9 @@ struct WorldViewRepresentable: UIViewRepresentable {
                     self.parent.onHoldTick(self.currentHoldLoc)
                 }
             } else if g.state == .ended || g.state == .cancelled || g.state == .failed {
-                holdTimer?.invalidate()
-                holdTimer = nil
+                holdTimer?.invalidate(); holdTimer = nil
             }
         }
-        
         @objc func handlePan(_ g: UIPanGestureRecognizer) {
             let p = g.translation(in: g.view)
             if g.state == .began { lastPoint = .zero }
@@ -129,13 +135,12 @@ struct WorldViewRepresentable: UIViewRepresentable {
 class CraftController: ObservableObject {
     let scene = SCNScene()
     let cameraNode = SCNNode()
-    var yaw: Float = 0, pitch: Float = -0.25
+    let chunkNode = SCNNode()
+    var yaw: Float = 0, pitch: Float = -0.3
     var selectedBlock: BlockType = .grass
-    var boxCache: [BlockType: SCNBox] = [:]
-    var blocksMap: [String: SCNNode] = [:]
     var worldData: [String: BlockType] = [:]
     
-    var playerPos = SCNVector3(0, 7, 7)
+    var playerPos = SCNVector3(0, 10, 10)
     var velY: Float = 0
     @Published var isFlying = false
     @Published var isSneaking = false
@@ -147,94 +152,97 @@ class CraftController: ObservableObject {
     func buildWorld(flat: Bool, seed: Int) {
         isReady = false
         scene.rootNode.childNodes.forEach { $0.removeFromParentNode() }
-        blocksMap.removeAll(); worldData.removeAll()
+        worldData.removeAll()
         
-        for b in BlockType.allCases {
-            let box = SCNBox(width: 1, height: 1, length: 1, chamferRadius: 0)
-            let mat = SCNMaterial(); mat.diffuse.contents = b.uiColor
-            box.materials = [mat]; boxCache[b] = box
-        }
-        let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 900
-        sun.eulerAngles = SCNVector3(-Float.pi / 3, Float.pi / 4, 0); scene.rootNode.addChildNode(sun)
-        let amb = SCNNode(); amb.light = SCNLight(); amb.light?.type = .ambient; amb.light?.intensity = 450
-        scene.rootNode.addChildNode(amb)
         cameraNode.camera = SCNCamera(); cameraNode.camera?.zNear = 0.1
         scene.rootNode.addChildNode(cameraNode)
+        scene.rootNode.addChildNode(chunkNode)
         
         let s = Double(seed)
-        // Оптимальный размер 17x17 (всего ~290 видимых узлов — идеально для iPhone 11)
-        for x in -8...8 {
-            for z in -8...8 {
-                let n = sin(Double(x) * 0.35 + s) + cos(Double(z) * 0.35 - s)
-                let h = flat ? 0 : Int(n * 2.5)
-                for y in -2...h {
-                    let type: BlockType = (y == h) ? .grass : (y == h - 1 ? .dirt : .stone)
-                    worldData["\(x)_\(y)_\(z)"] = type
-                    // Сразу спавним только поверхность, а нижние слои откроются при раскопках!
-                    if y == h {
-                        spawnNode(x: x, y: y, z: z, type: type)
-                    }
+        // Огромный мир 31x31 блок (-15...15)
+        for x in -15...15 {
+            for z in -15...15 {
+                let n1 = sin(Double(x) * 0.22 + s) * cos(Double(z) * 0.22 - s)
+                let n2 = sin(Double(x + z) * 0.14 + s * 0.7)
+                let h = flat ? 0 : Int((n1 + n2) * 3.5)
+                for y in -3...h {
+                    worldData["\(x)_\(y)_\(z)"] = (y == h) ? .grass : (y >= h - 1 ? .dirt : .stone)
                 }
-                if !flat && abs(x) < 6 && abs(z) < 6 && ((x * 53 + z * 29 + seed) % 31 == 0) {
-                    for ty in 1...3 { addBlock(x: x, y: h + ty, z: z, type: .wood) }
+                let hash = abs(x * 73 + z * 37 + seed)
+                if !flat && abs(x) < 12 && abs(z) < 12 && (hash % 37 == 0) {
+                    for ty in 1...3 { worldData["\(x)_\(h + ty)_\(z)"] = .wood }
                     for lx in -1...1 {
                         for lz in -1...1 {
-                            addBlock(x: x + lx, y: h + 4, z: z + lz, type: .leaves)
+                            worldData["\(x + lx)_\(h + 4)_\(z + lz)"] = .leaves
                         }
                     }
-                    addBlock(x: x, y: h + 5, z: z, type: .leaves)
+                    worldData["\(x)_\(h + 5)_\(z)"] = .leaves
                 }
             }
         }
-        playerPos = SCNVector3(0, 7, 7); velY = 0; isFlying = false
+        rebuildChunkMesh()
+        playerPos = SCNVector3(0, 10, 10); velY = 0; isFlying = false
         isReady = true
     }
-    func spawnNode(x: Int, y: Int, z: Int, type: BlockType) {
-        let key = "\(x)_\(y)_\(z)"
-        if blocksMap[key] != nil { return }
-        let node = SCNNode(geometry: boxCache[type])
-        node.position = SCNVector3(Float(x), Float(y), Float(z))
-        node.name = key
-        scene.rootNode.addChildNode(node)
-        blocksMap[key] = node
-    }
-    
-    func addBlock(x: Int, y: Int, z: Int, type: BlockType) {
-        let key = "\(x)_\(y)_\(z)"
-        if worldData[key] != nil { return }
-        worldData[key] = type
-        spawnNode(x: x, y: y, z: z, type: type)
-    }
-    
-    func removeBlock(x: Int, y: Int, z: Int) {
-        let key = "\(x)_\(y)_\(z)"
-        worldData.removeValue(forKey: key)
-        blocksMap[key]?.removeFromParentNode()
-        blocksMap.removeValue(forKey: key)
+    func rebuildChunkMesh() {
+        var verts: [SCNVector3] = []
+        var colors: [Float] = []
+        var indices: [Int32] = []
         
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)]
-        for (dx, dy, dz) in dirs {
-            let nx = x + dx, ny = y + dy, nz = z + dz
-            let nKey = "\(nx)_\(ny)_\(nz)"
-            if let neighborType = worldData[nKey], blocksMap[nKey] == nil {
-                spawnNode(x: nx, y: ny, z: nz, type: neighborType)
+        let faces: [(dx: Int, dy: Int, dz: Int, shade: Float, corners: [(Float, Float, Float)])] = [
+            (0, 1, 0, 1.0, [(-0.5,0.5,0.5), (0.5,0.5,0.5), (0.5,0.5,-0.5), (-0.5,0.5,-0.5)]),
+            (0, -1, 0, 0.55, [(-0.5,-0.5,-0.5), (0.5,-0.5,-0.5), (0.5,-0.5,0.5), (-0.5,-0.5,0.5)]),
+            (0, 0, 1, 0.85, [(-0.5,-0.5,0.5), (0.5,-0.5,0.5), (0.5,0.5,0.5), (-0.5,0.5,0.5)]),
+            (0, 0, -1, 0.75, [(0.5,-0.5,-0.5), (-0.5,-0.5,-0.5), (-0.5,0.5,-0.5), (0.5,0.5,-0.5)]),
+            (1, 0, 0, 0.80, [(0.5,-0.5,0.5), (0.5,-0.5,-0.5), (0.5,0.5,-0.5), (0.5,0.5,0.5)]),
+            (-1, 0, 0, 0.70, [(-0.5,-0.5,-0.5), (-0.5,-0.5,0.5), (-0.5,0.5,0.5), (-0.5,0.5,-0.5)])
+        ]
+        
+        for (key, type) in worldData {
+            let p = key.split(separator: "_").compactMap { Int($0) }
+            guard p.count == 3 else { continue }
+            let x = p[0], y = p[1], z = p[2]
+            let (r, g, b) = type.rgb
+            
+            for f in faces where worldData["\(x + f.dx)_\(y + f.dy)_\(z + f.dz)"] == nil {
+                let base = Int32(verts.count)
+                for c in f.corners {
+                    verts.append(SCNVector3(Float(x) + c.0, Float(y) + c.1, Float(z) + c.2))
+                    colors.append(contentsOf: [r * f.shade, g * f.shade, b * f.shade, 1.0])
+                }
+                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
             }
         }
+        
+        let vSrc = SCNGeometrySource(vertices: verts)
+        let cData = Data(bytes: colors, count: colors.count * MemoryLayout<Float>.size)
+        let cSrc = SCNGeometrySource(data: cData, semantic: .color, vectorCount: verts.count, usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0, dataStride: MemoryLayout<Float>.size * 4)
+        let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        
+        let geo = SCNGeometry(sources: [vSrc, cSrc], elements: [elem])
+        let mat = SCNMaterial(); mat.lightingModel = .constant
+        geo.materials = [mat]
+        chunkNode.geometry = geo
     }
     
     func handleWorldTouch(at point: CGPoint, in scnView: SCNView?, place: Bool) {
         guard let view = scnView else { return }
         let hits = view.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
-        guard let hit = hits.first(where: { $0.node.name != nil }) else { return }
-        let p = hit.node.position
+        guard let hit = hits.first else { return }
+        let n = hit.worldNormal, w = hit.worldCoordinates
         if place {
-            let n = hit.localNormal
-            addBlock(x: Int(round(p.x + n.x)), y: Int(round(p.y + n.y)), z: Int(round(p.z + n.z)), type: selectedBlock)
+            let bx = Int(round(w.x + n.x * 0.5)), by = Int(round(w.y + n.y * 0.5)), bz = Int(round(w.z + n.z * 0.5))
+            if worldData["\(bx)_\(by)_\(bz)"] == nil {
+                worldData["\(bx)_\(by)_\(bz)"] = selectedBlock
+                rebuildChunkMesh()
+            }
         } else {
-            removeBlock(x: Int(round(p.x)), y: Int(round(p.y)), z: Int(round(p.z)))
+            let bx = Int(round(w.x - n.x * 0.5)), by = Int(round(w.y - n.y * 0.5)), bz = Int(round(w.z - n.z * 0.5))
+            if worldData.removeValue(forKey: "\(bx)_\(by)_\(bz)") != nil {
+                rebuildChunkMesh()
+            }
         }
     }
-    
     func pressJump() {
         let now = Date()
         if now.timeIntervalSince(lastJumpTime) < 0.32 {
@@ -248,7 +256,7 @@ class CraftController: ObservableObject {
     func tickPhysics() {
         if !isReady { return }
         let forward = -joyY, right = joyX
-        let speed: Float = isFlying ? 0.16 : (isSneaking ? 0.05 : 0.11)
+        let speed: Float = isFlying ? 0.18 : (isSneaking ? 0.05 : 0.12)
         let dx = (-sin(yaw) * forward + cos(yaw) * right) * speed
         let dz = (-cos(yaw) * forward - sin(yaw) * right) * speed
         
@@ -258,7 +266,7 @@ class CraftController: ObservableObject {
         if worldData["\(Int(round(playerPos.x)))_\(footY + 1)_\(Int(round(nextZ)))"] == nil { playerPos.z = nextZ }
         
         if isFlying {
-            let targetVelY: Float = holdingUp ? 0.14 : (holdingDown ? -0.14 : 0)
+            let targetVelY: Float = holdingUp ? 0.15 : (holdingDown ? -0.15 : 0)
             velY += (targetVelY - velY) * 0.25
             playerPos.y += velY
         } else {
