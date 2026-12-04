@@ -157,6 +157,11 @@ class CraftController: ObservableObject {
         cameraNode.camera = SCNCamera(); cameraNode.camera?.zNear = 0.1
         scene.rootNode.addChildNode(cameraNode)
         scene.rootNode.addChildNode(chunkNode)
+        let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 900
+        sun.eulerAngles = SCNVector3(-Float.pi / 3, Float.pi / 4, 0); scene.rootNode.addChildNode(sun)
+        let amb = SCNNode(); amb.light = SCNLight(); amb.light?.type = .ambient; amb.light?.intensity = 450
+        scene.rootNode.addChildNode(amb)
+
         
         let s = Double(seed)
         // Огромный мир 31x31 блок (-15...15)
@@ -184,45 +189,50 @@ class CraftController: ObservableObject {
         playerPos = SCNVector3(0, 10, 10); velY = 0; isFlying = false
         isReady = true
     }
-    func rebuildChunkMesh() {
-        var verts: [SCNVector3] = []
-        var colors: [Float] = []
-        var indices: [Int32] = []
+        func rebuildChunkMesh() {
+        chunkNode.childNodes.forEach { $0.removeFromParentNode() }
         
-        let faces: [(dx: Int, dy: Int, dz: Int, shade: Float, corners: [(Float, Float, Float)])] = [
-            (0, 1, 0, 1.0, [(-0.5,0.5,0.5), (0.5,0.5,0.5), (0.5,0.5,-0.5), (-0.5,0.5,-0.5)]),
-            (0, -1, 0, 0.55, [(-0.5,-0.5,-0.5), (0.5,-0.5,-0.5), (0.5,-0.5,0.5), (-0.5,-0.5,0.5)]),
-            (0, 0, 1, 0.85, [(-0.5,-0.5,0.5), (0.5,-0.5,0.5), (0.5,0.5,0.5), (-0.5,0.5,0.5)]),
-            (0, 0, -1, 0.75, [(0.5,-0.5,-0.5), (-0.5,-0.5,-0.5), (-0.5,0.5,-0.5), (0.5,0.5,-0.5)]),
-            (1, 0, 0, 0.80, [(0.5,-0.5,0.5), (0.5,-0.5,-0.5), (0.5,0.5,-0.5), (0.5,0.5,0.5)]),
-            (-1, 0, 0, 0.70, [(-0.5,-0.5,-0.5), (-0.5,-0.5,0.5), (-0.5,0.5,0.5), (-0.5,0.5,-0.5)])
+        let faces: [(dx: Int, dy: Int, dz: Int, norm: SCNVector3, corners: [(Float, Float, Float)])] = [
+            (0, 1, 0, SCNVector3(0,1,0), [(-0.5,0.5,0.5), (0.5,0.5,0.5), (0.5,0.5,-0.5), (-0.5,0.5,-0.5)]),
+            (0, -1, 0, SCNVector3(0,-1,0), [(-0.5,-0.5,-0.5), (0.5,-0.5,-0.5), (0.5,-0.5,0.5), (-0.5,-0.5,0.5)]),
+            (0, 0, 1, SCNVector3(0,0,1), [(-0.5,-0.5,0.5), (0.5,-0.5,0.5), (0.5,0.5,0.5), (-0.5,0.5,0.5)]),
+            (0, 0, -1, SCNVector3(0,0,-1), [(0.5,-0.5,-0.5), (-0.5,-0.5,-0.5), (-0.5,0.5,-0.5), (0.5,0.5,-0.5)]),
+            (1, 0, 0, SCNVector3(1,0,0), [(0.5,-0.5,0.5), (0.5,-0.5,-0.5), (0.5,0.5,-0.5), (0.5,0.5,0.5)]),
+            (-1, 0, 0, SCNVector3(-1,0,0), [(-0.5,-0.5,-0.5), (-0.5,-0.5,0.5), (-0.5,0.5,0.5), (-0.5,0.5,-0.5)])
         ]
         
-        for (key, type) in worldData {
-            let p = key.split(separator: "_").compactMap { Int($0) }
-            guard p.count == 3 else { continue }
-            let x = p[0], y = p[1], z = p[2]
-            let (r, g, b) = type.rgb
+        for blockType in BlockType.allCases {
+            var verts: [SCNVector3] = []
+            var norms: [SCNVector3] = []
+            var indices: [Int32] = []
             
-            for f in faces where worldData["\(x + f.dx)_\(y + f.dy)_\(z + f.dz)"] == nil {
-                let base = Int32(verts.count)
-                for c in f.corners {
-                    verts.append(SCNVector3(Float(x) + c.0, Float(y) + c.1, Float(z) + c.2))
-                    colors.append(contentsOf: [r * f.shade, g * f.shade, b * f.shade, 1.0])
+            for (key, type) in worldData where type == blockType {
+                let p = key.split(separator: "_").compactMap { Int($0) }
+                guard p.count == 3 else { continue }
+                let x = p[0], y = p[1], z = p[2]
+                
+                for f in faces where worldData["\(x + f.dx)_\(y + f.dy)_\(z + f.dz)"] == nil {
+                    let base = Int32(verts.count)
+                    for c in f.corners {
+                        verts.append(SCNVector3(Float(x) + c.0, Float(y) + c.1, Float(z) + c.2))
+                        norms.append(f.norm)
+                    }
+                    indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
                 }
-                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
             }
+            
+            guard !verts.isEmpty else { continue }
+            let geo = SCNGeometry(
+                sources: [SCNGeometrySource(vertices: verts), SCNGeometrySource(normals: norms)],
+                elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)]
+            )
+            let mat = SCNMaterial()
+            mat.diffuse.contents = blockType.uiColor
+            geo.materials = [mat]
+            
+            let subNode = SCNNode(geometry: geo)
+            chunkNode.addChildNode(subNode)
         }
-        
-        let vSrc = SCNGeometrySource(vertices: verts)
-        let cData = Data(bytes: colors, count: colors.count * MemoryLayout<Float>.size)
-        let cSrc = SCNGeometrySource(data: cData, semantic: .color, vectorCount: verts.count, usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0, dataStride: MemoryLayout<Float>.size * 4)
-        let elem = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-        
-        let geo = SCNGeometry(sources: [vSrc, cSrc], elements: [elem])
-        let mat = SCNMaterial(); mat.lightingModel = .constant
-        geo.materials = [mat]
-        chunkNode.geometry = geo
     }
     
     func handleWorldTouch(at point: CGPoint, in scnView: SCNView?, place: Bool) {
