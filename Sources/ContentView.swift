@@ -40,11 +40,11 @@ struct RootView: View {
                 VStack(spacing: 22) {
                     VStack(spacing: 6) {
                         Text("PocketCraft").font(.system(size: 38, weight: .bold, design: .rounded)).foregroundColor(.white)
-                        Text("v3.0 • Горы, деревья и авто-ломание • Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
+                        Text("Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
                     }
                     HStack(spacing: 12) {
                         Button(action: { flatWorld.toggle() }) {
-                            Label(flatWorld ? "Плоский мир" : "Высокие горы", systemImage: flatWorld ? "square.split.1x2" : "mountain.2.fill")
+                            Label(flatWorld ? "Плоский мир" : "Обычный мир", systemImage: flatWorld ? "square.split.1x2" : "mountain.2.fill")
                                 .font(.system(.subheadline, design: .rounded).weight(.medium)).foregroundColor(.white)
                                 .padding(.horizontal, 16).padding(.vertical, 12).background(Color.white.opacity(0.1)).cornerRadius(12)
                         }
@@ -79,10 +79,9 @@ struct WorldViewRepresentable: UIViewRepresentable {
         
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleHold(_:)))
-        hold.minimumPressDuration = 0.24
-        hold.allowableMovement = 500
+        hold.minimumPressDuration = 0.25
+        hold.allowableMovement = 12 // Сдвинул палец > 12px -> это поворот камеры, а не удержание!
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
-        pan.require(toFail: hold)
         
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(hold)
@@ -136,7 +135,7 @@ class CraftController: ObservableObject {
     var blocksMap: [String: SCNNode] = [:]
     var worldData: [String: BlockType] = [:]
     
-    var playerPos = SCNVector3(0, 9, 8)
+    var playerPos = SCNVector3(0, 7, 7)
     var velY: Float = 0
     @Published var isFlying = false
     @Published var isSneaking = false
@@ -153,7 +152,7 @@ class CraftController: ObservableObject {
             let mat = SCNMaterial(); mat.diffuse.contents = b.uiColor
             box.materials = [mat]; boxCache[b] = box
         }
-        let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 950
+        let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 900
         sun.eulerAngles = SCNVector3(-Float.pi / 3, Float.pi / 4, 0); scene.rootNode.addChildNode(sun)
         let amb = SCNNode(); amb.light = SCNLight(); amb.light?.type = .ambient; amb.light?.intensity = 450
         scene.rootNode.addChildNode(amb)
@@ -161,44 +160,32 @@ class CraftController: ObservableObject {
         scene.rootNode.addChildNode(cameraNode)
         
         let s = Double(seed)
-        for x in -11...11 {
-            for z in -11...11 {
-                let n1 = sin(Double(x) * 0.25 + s) * cos(Double(z) * 0.25 - s)
-                let n2 = sin(Double(x + z) * 0.15 + s * 0.5)
-                let h = flat ? 0 : Int((n1 + n2) * 3.8)
-                for y in -3...h {
-                    worldData["\(x)_\(y)_\(z)"] = (y == h) ? .grass : (y >= h - 1 ? .dirt : .stone)
+        // Оптимальный размер 17x17 (всего ~290 видимых узлов — идеально для iPhone 11)
+        for x in -8...8 {
+            for z in -8...8 {
+                let n = sin(Double(x) * 0.35 + s) + cos(Double(z) * 0.35 - s)
+                let h = flat ? 0 : Int(n * 2.5)
+                for y in -2...h {
+                    let type: BlockType = (y == h) ? .grass : (y == h - 1 ? .dirt : .stone)
+                    worldData["\(x)_\(y)_\(z)"] = type
+                    // Сразу спавним только поверхность, а нижние слои откроются при раскопках!
+                    if y == h {
+                        spawnNode(x: x, y: y, z: z, type: type)
+                    }
                 }
-                // Генерация редких деревьев от сида
-                if !flat && abs(x) < 9 && abs(z) < 9 && ((x * 73 + z * 37 + seed) % 29 == 0) {
-                    for ty in 1...3 { worldData["\(x)_\(h + ty)_\(z)"] = .wood }
+                if !flat && abs(x) < 6 && abs(z) < 6 && ((x * 53 + z * 29 + seed) % 31 == 0) {
+                    for ty in 1...3 { addBlock(x: x, y: h + ty, z: z, type: .wood) }
                     for lx in -1...1 {
                         for lz in -1...1 {
-                            worldData["\(x + lx)_\(h + 4)_\(z + lz)"] = .leaves
+                            addBlock(x: x + lx, y: h + 4, z: z + lz, type: .leaves)
                         }
                     }
-                    worldData["\(x)_\(h + 5)_\(z)"] = .leaves
+                    addBlock(x: x, y: h + 5, z: z, type: .leaves)
                 }
             }
         }
-        
-        // Спавним только видимые грани (экономит 80% памяти iPhone 11!)
-        for (key, type) in worldData {
-            let parts = key.split(separator: "_").compactMap { Int($0) }
-            if parts.count == 3, isExposed(x: parts[0], y: parts[1], z: parts[2]) {
-                spawnNode(x: parts[0], y: parts[1], z: parts[2], type: type)
-            }
-        }
-        playerPos = SCNVector3(0, 9, 8); velY = 0; isFlying = false
+        playerPos = SCNVector3(0, 7, 7); velY = 0; isFlying = false
     }
-    func isExposed(x: Int, y: Int, z: Int) -> Bool {
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)]
-        for (dx, dy, dz) in dirs {
-            if worldData["\(x + dx)_\(y + dy)_\(z + dz)"] == nil { return true }
-        }
-        return false
-    }
-    
     func spawnNode(x: Int, y: Int, z: Int, type: BlockType) {
         let key = "\(x)_\(y)_\(z)"
         if blocksMap[key] != nil { return }
@@ -287,6 +274,7 @@ class CraftController: ObservableObject {
         cameraNode.eulerAngles = SCNVector3(pitch, yaw, 0)
     }
 }
+
 struct CraftGameView: View {
     let flatWorld: Bool, seed: Int, onExit: () -> Void
     @StateObject private var ctrl = CraftController()
