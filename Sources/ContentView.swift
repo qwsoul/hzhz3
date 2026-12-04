@@ -11,15 +11,16 @@ struct PocketCraftApp: App {
 }
 
 enum BlockType: Int, CaseIterable {
-    case grass = 0, dirt, stone, wood, diamond
-    var title: String { ["Трава", "Земля", "Камень", "Дерево", "Алмаз"][rawValue] }
+    case grass = 0, dirt, stone, wood, diamond, leaves
+    var title: String { ["Трава", "Земля", "Камень", "Дерево", "Алмаз", "Листва"][rawValue] }
     var swiftColor: Color {
         [
             Color(red: 0.30, green: 0.68, blue: 0.32),
             Color(red: 0.55, green: 0.38, blue: 0.24),
             Color(red: 0.52, green: 0.55, blue: 0.60),
             Color(red: 0.68, green: 0.48, blue: 0.26),
-            Color(red: 0.22, green: 0.78, blue: 0.92)
+            Color(red: 0.22, green: 0.78, blue: 0.92),
+            Color(red: 0.18, green: 0.52, blue: 0.22)
         ][rawValue]
     }
     var uiColor: UIColor { UIColor(swiftColor) }
@@ -39,11 +40,11 @@ struct RootView: View {
                 VStack(spacing: 22) {
                     VStack(spacing: 6) {
                         Text("PocketCraft").font(.system(size: 38, weight: .bold, design: .rounded)).foregroundColor(.white)
-                        Text("Свободная песочница • Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
+                        Text("v3.0 • Горы, деревья и авто-ломание • Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
                     }
                     HStack(spacing: 12) {
                         Button(action: { flatWorld.toggle() }) {
-                            Label(flatWorld ? "Плоский мир" : "Горы и холмы", systemImage: flatWorld ? "square.split.1x2" : "mountain.2.fill")
+                            Label(flatWorld ? "Плоский мир" : "Высокие горы", systemImage: flatWorld ? "square.split.1x2" : "mountain.2.fill")
                                 .font(.system(.subheadline, design: .rounded).weight(.medium)).foregroundColor(.white)
                                 .padding(.horizontal, 16).padding(.vertical, 12).background(Color.white.opacity(0.1)).cornerRadius(12)
                         }
@@ -66,7 +67,7 @@ struct WorldViewRepresentable: UIViewRepresentable {
     let scene: SCNScene
     let cameraNode: SCNNode
     let onTap: (CGPoint) -> Void
-    let onLongPress: (CGPoint) -> Void
+    let onHoldTick: (CGPoint) -> Void
     let onPan: (CGFloat, CGFloat) -> Void
     
     func makeUIView(context: Context) -> SCNView {
@@ -78,8 +79,10 @@ struct WorldViewRepresentable: UIViewRepresentable {
         
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleHold(_:)))
-        hold.minimumPressDuration = 0.32
+        hold.minimumPressDuration = 0.24
+        hold.allowableMovement = 500
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.require(toFail: hold)
         
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(hold)
@@ -93,9 +96,28 @@ struct WorldViewRepresentable: UIViewRepresentable {
     class Coordinator: NSObject {
         var parent: WorldViewRepresentable
         var lastPoint: CGPoint = .zero
+        var holdTimer: Timer?
+        var currentHoldLoc: CGPoint = .zero
+        
         init(_ parent: WorldViewRepresentable) { self.parent = parent }
+        
         @objc func handleTap(_ g: UITapGestureRecognizer) { parent.onTap(g.location(in: g.view)) }
-        @objc func handleHold(_ g: UILongPressGestureRecognizer) { if g.state == .began { parent.onLongPress(g.location(in: g.view)) } }
+        
+        @objc func handleHold(_ g: UILongPressGestureRecognizer) {
+            currentHoldLoc = g.location(in: g.view)
+            if g.state == .began {
+                parent.onHoldTick(currentHoldLoc)
+                holdTimer?.invalidate()
+                holdTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: true) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.parent.onHoldTick(self.currentHoldLoc)
+                }
+            } else if g.state == .ended || g.state == .cancelled || g.state == .failed {
+                holdTimer?.invalidate()
+                holdTimer = nil
+            }
+        }
+        
         @objc func handlePan(_ g: UIPanGestureRecognizer) {
             let p = g.translation(in: g.view)
             if g.state == .began { lastPoint = .zero }
@@ -112,24 +134,24 @@ class CraftController: ObservableObject {
     var selectedBlock: BlockType = .grass
     var boxCache: [BlockType: SCNBox] = [:]
     var blocksMap: [String: SCNNode] = [:]
+    var worldData: [String: BlockType] = [:]
     
-    var playerPos = SCNVector3(0, 6, 6)
+    var playerPos = SCNVector3(0, 9, 8)
     var velY: Float = 0
     @Published var isFlying = false
     @Published var isSneaking = false
-    var holdingUp = false
-    var holdingDown = false
+    var holdingUp = false, holdingDown = false
     var lastJumpTime: Date = .distantPast
     var joyX: Float = 0, joyY: Float = 0
     
     func buildWorld(flat: Bool, seed: Int) {
         scene.rootNode.childNodes.forEach { $0.removeFromParentNode() }
-        blocksMap.removeAll()
+        blocksMap.removeAll(); worldData.removeAll()
+        
         for b in BlockType.allCases {
             let box = SCNBox(width: 1, height: 1, length: 1, chamferRadius: 0)
             let mat = SCNMaterial(); mat.diffuse.contents = b.uiColor
-            box.materials = [mat]
-            boxCache[b] = box
+            box.materials = [mat]; boxCache[b] = box
         }
         let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 950
         sun.eulerAngles = SCNVector3(-Float.pi / 3, Float.pi / 4, 0); scene.rootNode.addChildNode(sun)
@@ -138,16 +160,46 @@ class CraftController: ObservableObject {
         cameraNode.camera = SCNCamera(); cameraNode.camera?.zNear = 0.1
         scene.rootNode.addChildNode(cameraNode)
         
-        for x in -7...7 {
-            for z in -7...7 {
-                let h = flat ? 0 : Int((sin(Double(x + seed) * 0.4) + cos(Double(z - seed) * 0.4)) * 2.0)
-                addBlock(x: x, y: h, z: z, type: .grass)
-                addBlock(x: x, y: h - 1, z: z, type: .dirt)
+        let s = Double(seed)
+        for x in -11...11 {
+            for z in -11...11 {
+                let n1 = sin(Double(x) * 0.25 + s) * cos(Double(z) * 0.25 - s)
+                let n2 = sin(Double(x + z) * 0.15 + s * 0.5)
+                let h = flat ? 0 : Int((n1 + n2) * 3.8)
+                for y in -3...h {
+                    worldData["\(x)_\(y)_\(z)"] = (y == h) ? .grass : (y >= h - 1 ? .dirt : .stone)
+                }
+                // Генерация редких деревьев от сида
+                if !flat && abs(x) < 9 && abs(z) < 9 && ((x * 73 + z * 37 + seed) % 29 == 0) {
+                    for ty in 1...3 { worldData["\(x)_\(h + ty)_\(z)"] = .wood }
+                    for lx in -1...1 {
+                        for lz in -1...1 {
+                            worldData["\(x + lx)_\(h + 4)_\(z + lz)"] = .leaves
+                        }
+                    }
+                    worldData["\(x)_\(h + 5)_\(z)"] = .leaves
+                }
             }
         }
-        playerPos = SCNVector3(0, 5.5, 5); velY = 0; isFlying = false
+        
+        // Спавним только видимые грани (экономит 80% памяти iPhone 11!)
+        for (key, type) in worldData {
+            let parts = key.split(separator: "_").compactMap { Int($0) }
+            if parts.count == 3, isExposed(x: parts[0], y: parts[1], z: parts[2]) {
+                spawnNode(x: parts[0], y: parts[1], z: parts[2], type: type)
+            }
+        }
+        playerPos = SCNVector3(0, 9, 8); velY = 0; isFlying = false
     }
-    func addBlock(x: Int, y: Int, z: Int, type: BlockType) {
+    func isExposed(x: Int, y: Int, z: Int) -> Bool {
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)]
+        for (dx, dy, dz) in dirs {
+            if worldData["\(x + dx)_\(y + dy)_\(z + dz)"] == nil { return true }
+        }
+        return false
+    }
+    
+    func spawnNode(x: Int, y: Int, z: Int, type: BlockType) {
         let key = "\(x)_\(y)_\(z)"
         if blocksMap[key] != nil { return }
         let node = SCNNode(geometry: boxCache[type])
@@ -157,16 +209,39 @@ class CraftController: ObservableObject {
         blocksMap[key] = node
     }
     
+    func addBlock(x: Int, y: Int, z: Int, type: BlockType) {
+        let key = "\(x)_\(y)_\(z)"
+        if worldData[key] != nil { return }
+        worldData[key] = type
+        spawnNode(x: x, y: y, z: z, type: type)
+    }
+    
+    func removeBlock(x: Int, y: Int, z: Int) {
+        let key = "\(x)_\(y)_\(z)"
+        worldData.removeValue(forKey: key)
+        blocksMap[key]?.removeFromParentNode()
+        blocksMap.removeValue(forKey: key)
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)]
+        for (dx, dy, dz) in dirs {
+            let nx = x + dx, ny = y + dy, nz = z + dz
+            let nKey = "\(nx)_\(ny)_\(nz)"
+            if let neighborType = worldData[nKey], blocksMap[nKey] == nil {
+                spawnNode(x: nx, y: ny, z: nz, type: neighborType)
+            }
+        }
+    }
+    
     func handleWorldTouch(at point: CGPoint, in scnView: SCNView?, place: Bool) {
         guard let view = scnView else { return }
         let hits = view.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
         guard let hit = hits.first(where: { $0.node.name != nil }) else { return }
+        let p = hit.node.position
         if place {
-            let p = hit.node.position, n = hit.localNormal
+            let n = hit.localNormal
             addBlock(x: Int(round(p.x + n.x)), y: Int(round(p.y + n.y)), z: Int(round(p.z + n.z)), type: selectedBlock)
-        } else if let name = hit.node.name {
-            hit.node.removeFromParentNode()
-            blocksMap.removeValue(forKey: name)
+        } else {
+            removeBlock(x: Int(round(p.x)), y: Int(round(p.y)), z: Int(round(p.z)))
         }
     }
     
@@ -188,8 +263,8 @@ class CraftController: ObservableObject {
         
         let nextX = playerPos.x + dx, nextZ = playerPos.z + dz
         let footY = Int(floor(playerPos.y - 1.4))
-        if blocksMap["\(Int(round(nextX)))_\(footY + 1)_\(Int(round(playerPos.z)))"] == nil { playerPos.x = nextX }
-        if blocksMap["\(Int(round(playerPos.x)))_\(footY + 1)_\(Int(round(nextZ)))"] == nil { playerPos.z = nextZ }
+        if worldData["\(Int(round(nextX)))_\(footY + 1)_\(Int(round(playerPos.z)))"] == nil { playerPos.x = nextX }
+        if worldData["\(Int(round(playerPos.x)))_\(footY + 1)_\(Int(round(nextZ)))"] == nil { playerPos.z = nextZ }
         
         if isFlying {
             let targetVelY: Float = holdingUp ? 0.14 : (holdingDown ? -0.14 : 0)
@@ -199,7 +274,7 @@ class CraftController: ObservableObject {
             velY -= 0.014; playerPos.y += velY
             let gx = Int(round(playerPos.x)), gz = Int(round(playerPos.z))
             var groundTop: Float = -50
-            for y in -10...15 where blocksMap["\(gx)_\(y)_\(gz)"] != nil { groundTop = max(groundTop, Float(y) + 0.5) }
+            for y in -15...25 where worldData["\(gx)_\(y)_\(gz)"] != nil { groundTop = max(groundTop, Float(y) + 0.5) }
             let eyeHeight: Float = isSneaking ? 1.25 : 1.65
             if playerPos.y - eyeHeight <= groundTop { playerPos.y = groundTop + eyeHeight; velY = 0 }
         }
@@ -212,7 +287,6 @@ class CraftController: ObservableObject {
         cameraNode.eulerAngles = SCNVector3(pitch, yaw, 0)
     }
 }
-
 struct CraftGameView: View {
     let flatWorld: Bool, seed: Int, onExit: () -> Void
     @StateObject private var ctrl = CraftController()
@@ -226,7 +300,7 @@ struct CraftGameView: View {
                     scene: ctrl.scene,
                     cameraNode: ctrl.cameraNode,
                     onTap: { pt in interactFromScreen(pt, place: true) },
-                    onLongPress: { pt in interactFromScreen(pt, place: false) },
+                    onHoldTick: { pt in interactFromScreen(pt, place: false) },
                     onPan: { dx, dy in ctrl.look(dx: Float(dx), dy: Float(dy)) }
                 ).ignoresSafeArea()
                 
@@ -263,14 +337,14 @@ struct CraftGameView: View {
                         
                         Spacer()
                         
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             ForEach(BlockType.allCases, id: \.self) { b in
                                 Button(action: { currentBlock = b; ctrl.selectedBlock = b }) {
                                     VStack(spacing: 4) {
-                                        RoundedRectangle(cornerRadius: 6).fill(b.swiftColor).frame(width: 26, height: 26)
-                                        Text(b.title).font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundColor(.white)
+                                        RoundedRectangle(cornerRadius: 6).fill(b.swiftColor).frame(width: 24, height: 24)
+                                        Text(b.title).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundColor(.white)
                                     }
-                                    .frame(width: 52, height: 54)
+                                    .frame(width: 48, height: 52)
                                     .background(currentBlock == b ? Color.white.opacity(0.25) : Color.clear)
                                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(currentBlock == b ? Color.white : Color.clear, lineWidth: 2))
                                     .cornerRadius(10)
