@@ -142,8 +142,10 @@ class CraftController: ObservableObject {
     var holdingUp = false, holdingDown = false
     var lastJumpTime: Date = .distantPast
     var joyX: Float = 0, joyY: Float = 0
+    var isReady = false
     
     func buildWorld(flat: Bool, seed: Int) {
+        isReady = false
         scene.rootNode.childNodes.forEach { $0.removeFromParentNode() }
         blocksMap.removeAll(); worldData.removeAll()
         
@@ -185,6 +187,7 @@ class CraftController: ObservableObject {
             }
         }
         playerPos = SCNVector3(0, 7, 7); velY = 0; isFlying = false
+        isReady = true
     }
     func spawnNode(x: Int, y: Int, z: Int, type: BlockType) {
         let key = "\(x)_\(y)_\(z)"
@@ -243,6 +246,7 @@ class CraftController: ObservableObject {
     }
     
     func tickPhysics() {
+        if !isReady { return }
         let forward = -joyY, right = joyX
         let speed: Float = isFlying ? 0.16 : (isSneaking ? 0.05 : 0.11)
         let dx = (-sin(yaw) * forward + cos(yaw) * right) * speed
