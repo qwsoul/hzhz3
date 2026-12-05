@@ -169,7 +169,7 @@ class CraftController: ObservableObject {
             for z in -15...15 {
                 let n1 = sin(Double(x) * 0.22 + s) * cos(Double(z) * 0.22 - s)
                 let n2 = sin(Double(x + z) * 0.14 + s * 0.7)
-                let h = flat ? 0 : Int((n1 + n2) * 3.5)
+                let h = flat ? 0 : max(-2, Int((n1 + n2) * 3.5))
                 for y in -3...h {
                     worldData["\(x)_\(y)_\(z)"] = (y == h) ? .grass : (y >= h - 1 ? .dirt : .stone)
                 }
