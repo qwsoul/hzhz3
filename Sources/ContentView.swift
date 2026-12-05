@@ -173,8 +173,9 @@ class CraftController: ObservableObject {
                 for y in -3...h {
                     worldData["\(x)_\(y)_\(z)"] = (y == h) ? .grass : (y >= h - 1 ? .dirt : .stone)
                 }
-                let hash = abs(x * 73 + z * 37 + seed)
-                if !flat && abs(x) < 12 && abs(z) < 12 && (hash % 37 == 0) {
+                let treeNoise = abs(sin(Double(x) * 12.9898 + Double(z) * 78.233 + s) * 43758.5453)
+                let randVal = treeNoise - floor(treeNoise)
+                if !flat && abs(x) < 12 && abs(z) < 12 && randVal < 0.035 && worldData["\(x - 1)_\(h + 1)_\(z)"] == nil && worldData["\(x)_\(h + 1)_\(z - 1)"] == nil {
                     for ty in 1...3 { worldData["\(x)_\(h + ty)_\(z)"] = .wood }
                     for lx in -1...1 {
                         for lz in -1...1 {
