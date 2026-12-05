@@ -11,29 +11,55 @@ struct PocketCraftApp: App {
 }
 
 enum BlockType: Int, CaseIterable {
-    case grass = 0, dirt, stone, wood, diamond, leaves
-    var title: String { ["Трава", "Земля", "Камень", "Дерево", "Алмаз", "Листва"][rawValue] }
+    case grass = 0, dirt, stone, wood, leaves, sand, water, diamond
+    
+    var title: String { ["Трава", "Земля", "Камень", "Дерево", "Листва", "Песок", "Вода", "Алмаз"][rawValue] }
+    
     var swiftColor: Color {
         [
             Color(red: 0.28, green: 0.68, blue: 0.30),
             Color(red: 0.54, green: 0.37, blue: 0.23),
             Color(red: 0.50, green: 0.53, blue: 0.58),
-            Color(red: 0.66, green: 0.46, blue: 0.25),
-            Color(red: 0.20, green: 0.78, blue: 0.92),
-            Color(red: 0.16, green: 0.50, blue: 0.20)
+            Color(red: 0.62, green: 0.43, blue: 0.22),
+            Color(red: 0.16, green: 0.52, blue: 0.20),
+            Color(red: 0.88, green: 0.82, blue: 0.55),
+            Color(red: 0.18, green: 0.52, blue: 0.90),
+            Color(red: 0.20, green: 0.82, blue: 0.94)
         ][rawValue]
     }
-    var rgb: (Float, Float, Float) {
-        switch self {
-        case .grass: return (0.28, 0.68, 0.30)
-        case .dirt: return (0.54, 0.37, 0.23)
-        case .stone: return (0.50, 0.53, 0.58)
-        case .wood: return (0.66, 0.46, 0.25)
-        case .diamond: return (0.20, 0.78, 0.92)
-        case .leaves: return (0.16, 0.50, 0.20)
+    
+    func makePixelTexture() -> UIImage {
+        let size = 16
+        UIGraphicsBeginImageContextWithOptions(CGSize(width: size, height: size), true, 1.0)
+        guard let ctx = UIGraphicsGetCurrentContext() else { return UIImage() }
+        
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(swiftColor).getRed(&r, green: &g, blue: &b, alpha: &a)
+        
+        for x in 0..<size {
+            for y in 0..<size {
+                let n = sin(Double(x * 17 + y * 31 + rawValue * 13)) * 43758.5453
+                let frac = CGFloat(n - floor(n))
+                let delta = (frac - 0.5) * (self == .water ? 0.08 : 0.18)
+                
+                var pr = max(0, min(1, r + delta))
+                var pg = max(0, min(1, g + delta))
+                var pb = max(0, min(1, b + delta))
+                
+                if self == .diamond && (x > 4 && x < 11 && y > 4 && y < 11 && (x + y) % 2 == 0) {
+                    pr = 0.85; pg = 0.98; pb = 1.0
+                } else if self == .wood && x % 4 == 0 {
+                    pr *= 0.82; pg *= 0.82; pb *= 0.82
+                }
+                
+                ctx.setFillColor(UIColor(red: pr, green: pg, blue: pb, alpha: 1.0).cgColor)
+                ctx.fill(CGRect(x: x, y: y, width: 1, height: 1))
+            }
         }
+        let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
+        UIGraphicsEndImageContext()
+        return img
     }
-    var uiColor: UIColor { UIColor(swiftColor) }
 }
 
 struct RootView: View {
@@ -50,11 +76,11 @@ struct RootView: View {
                 VStack(spacing: 22) {
                     VStack(spacing: 6) {
                         Text("PocketCraft").font(.system(size: 38, weight: .bold, design: .rounded)).foregroundColor(.white)
-                        Text("Chunk Engine 31×31 • Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
+                        Text("Infinite Chunks + Пиксельные текстуры • Сид #\(worldSeed)").font(.system(.subheadline, design: .rounded)).foregroundColor(.white.opacity(0.55))
                     }
                     HStack(spacing: 12) {
                         Button(action: { flatWorld.toggle() }) {
-                            Label(flatWorld ? "Плоский мир" : "Обычный мир", systemImage: flatWorld ? "square.split.1x2" : "mountain.2.fill")
+                            Label(flatWorld ? "Бесконечный плоский" : "Обычный мир", systemImage: flatWorld ? "square.split.1x2" : "mountain.2.fill")
                                 .font(.system(.subheadline, design: .rounded).weight(.medium)).foregroundColor(.white)
                                 .padding(.horizontal, 16).padding(.vertical, 12).background(Color.white.opacity(0.1)).cornerRadius(12)
                         }
@@ -132,13 +158,25 @@ struct WorldViewRepresentable: UIViewRepresentable {
     }
 }
 
+struct ChunkCoord: Hashable {
+    let cx: Int
+    let cz: Int
+}
+
 class CraftController: ObservableObject {
     let scene = SCNScene()
     let cameraNode = SCNNode()
-    let chunkNode = SCNNode()
     var yaw: Float = 0, pitch: Float = -0.3
     var selectedBlock: BlockType = .grass
+    
+    var materialsCache: [BlockType: SCNMaterial] = [:]
     var worldData: [String: BlockType] = [:]
+    var loadedChunks: [ChunkCoord: SCNNode] = [:]
+    var generatedChunks: Set<ChunkCoord> = []
+    
+    var isFlatWorld = false
+    var currentSeed = 1000
+    var lastChunkCoord = ChunkCoord(cx: 99999, cz: 99999)
     
     var playerPos = SCNVector3(0, 10, 10)
     var velY: Float = 0
@@ -151,48 +189,113 @@ class CraftController: ObservableObject {
     
     func buildWorld(flat: Bool, seed: Int) {
         isReady = false
+        isFlatWorld = flat
+        currentSeed = seed
         scene.rootNode.childNodes.forEach { $0.removeFromParentNode() }
         worldData.removeAll()
+        loadedChunks.removeAll()
+        generatedChunks.removeAll()
+        lastChunkCoord = ChunkCoord(cx: 99999, cz: 99999)
+        
+        for b in BlockType.allCases {
+            let mat = SCNMaterial()
+            mat.diffuse.contents = b.makePixelTexture()
+            mat.diffuse.magnificationFilter = .nearest
+            mat.diffuse.minificationFilter = .nearest
+            materialsCache[b] = mat
+        }
         
         cameraNode.camera = SCNCamera(); cameraNode.camera?.zNear = 0.1
         scene.rootNode.addChildNode(cameraNode)
-        scene.rootNode.addChildNode(chunkNode)
+        
         let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 900
         sun.eulerAngles = SCNVector3(-Float.pi / 3, Float.pi / 4, 0); scene.rootNode.addChildNode(sun)
         let amb = SCNNode(); amb.light = SCNLight(); amb.light?.type = .ambient; amb.light?.intensity = 450
         scene.rootNode.addChildNode(amb)
-
         
-        let s = Double(seed)
-        // Огромный мир 31x31 блок (-15...15)
-        for x in -15...15 {
-            for z in -15...15 {
-                let n1 = sin(Double(x) * 0.22 + s) * cos(Double(z) * 0.22 - s)
-                let n2 = sin(Double(x + z) * 0.14 + s * 0.7)
-                let h = flat ? 0 : max(-2, Int((n1 + n2) * 3.5))
-                for y in -3...h {
-                    worldData["\(x)_\(y)_\(z)"] = (y == h) ? .grass : (y >= h - 1 ? .dirt : .stone)
+        playerPos = SCNVector3(0, 10, 10); velY = 0; isFlying = false
+        updateChunksAroundPlayer(force: true)
+        isReady = true
+    }
+    func chunkFor(x: Int, z: Int) -> ChunkCoord {
+        ChunkCoord(cx: Int(floor(Double(x) / 16.0)), cz: Int(floor(Double(z) / 16.0)))
+    }
+    
+    func updateChunksAroundPlayer(force: Bool = false) {
+        let cur = chunkFor(x: Int(round(playerPos.x)), z: Int(round(playerPos.z)))
+        if !force && cur == lastChunkCoord { return }
+        lastChunkCoord = cur
+        
+        var needed: Set<ChunkCoord> = []
+        for dx in -1...1 {
+            for dz in -1...1 {
+                needed.insert(ChunkCoord(cx: cur.cx + dx, cz: cur.cz + dz))
+            }
+        }
+        
+        for (coord, node) in loadedChunks where !needed.contains(coord) {
+            node.removeFromParentNode()
+            loadedChunks.removeValue(forKey: coord)
+        }
+        
+        for coord in needed where loadedChunks[coord] == nil {
+            generateChunkDataIfNeeded(coord)
+            let node = buildChunkNode(coord)
+            scene.rootNode.addChildNode(node)
+            loadedChunks[coord] = node
+        }
+    }
+    
+    func generateChunkDataIfNeeded(_ coord: ChunkCoord) {
+        if generatedChunks.contains(coord) { return }
+        generatedChunks.insert(coord)
+        let s = Double(currentSeed)
+        let startX = coord.cx * 16, startZ = coord.cz * 16
+        
+        let forestWave = sin(Double(coord.cx) * 0.9 + s) * cos(Double(coord.cz) * 0.9 - s)
+        let hasForest = !isFlatWorld && (forestWave > 0.15)
+        
+        for lx in 0..<16 {
+            for lz in 0..<16 {
+                let x = startX + lx, z = startZ + lz
+                if isFlatWorld {
+                    for y in -2...0 {
+                        worldData["\(x)_\(y)_\(z)"] = (y == 0) ? .grass : (y == -1 ? .dirt : .stone)
+                    }
+                    continue
                 }
-                let treeNoise = abs(sin(Double(x) * 12.9898 + Double(z) * 78.233 + s) * 43758.5453)
-                let randVal = treeNoise - floor(treeNoise)
-                if !flat && abs(x) < 12 && abs(z) < 12 && randVal < 0.035 && worldData["\(x - 1)_\(h + 1)_\(z)"] == nil && worldData["\(x)_\(h + 1)_\(z - 1)"] == nil {
-                    for ty in 1...3 { worldData["\(x)_\(h + ty)_\(z)"] = .wood }
-                    for lx in -1...1 {
-                        for lz in -1...1 {
-                            worldData["\(x + lx)_\(h + 4)_\(z + lz)"] = .leaves
+                
+                let n1 = sin(Double(x) * 0.14 + s) * cos(Double(z) * 0.14 - s)
+                let n2 = sin(Double(x + z) * 0.08 + s * 0.5)
+                let h = max(-3, Int((n1 + n2) * 4.2))
+                
+                if h <= -1 {
+                    for y in -4...h { worldData["\(x)_\(y)_\(z)"] = (y == h) ? .sand : .stone }
+                    for wy in (h + 1)...(-1) { worldData["\(x)_\(wy)_\(z)"] = .water }
+                } else {
+                    for y in -4...h {
+                        let topType: BlockType = (h == 0) ? .sand : .grass
+                        worldData["\(x)_\(y)_\(z)"] = (y == h) ? topType : (y >= h - 1 ? .dirt : .stone)
+                    }
+                    
+                    if hasForest && h >= 1 && lx > 1 && lx < 14 && lz > 1 && lz < 14 {
+                        let tNoise = abs(sin(Double(x) * 12.9898 + Double(z) * 78.233 + s) * 43758.5453)
+                        if (tNoise - floor(tNoise)) < 0.045 && worldData["\(x - 1)_\(h + 1)_\(z)"] == nil && worldData["\(x)_\(h + 1)_\(z - 1)"] == nil {
+                            for ty in 1...3 { worldData["\(x)_\(h + ty)_\(z)"] = .wood }
+                            for ox in -1...1 {
+                                for oz in -1...1 { worldData["\(x + ox)_\(h + 4)_\(z + oz)"] = .leaves }
+                            }
+                            worldData["\(x)_\(h + 5)_\(z)"] = .leaves
                         }
                     }
-                    worldData["\(x)_\(h + 5)_\(z)"] = .leaves
                 }
             }
         }
-        rebuildChunkMesh()
-        playerPos = SCNVector3(0, 10, 10); velY = 0; isFlying = false
-        isReady = true
     }
-        func rebuildChunkMesh() {
-        chunkNode.childNodes.forEach { $0.removeFromParentNode() }
-        
+    
+    func buildChunkNode(_ coord: ChunkCoord) -> SCNNode {
+        let container = SCNNode()
+        let startX = coord.cx * 16, startZ = coord.cz * 16
         let faces: [(dx: Int, dy: Int, dz: Int, norm: SCNVector3, corners: [(Float, Float, Float)])] = [
             (0, 1, 0, SCNVector3(0,1,0), [(-0.5,0.5,0.5), (0.5,0.5,0.5), (0.5,0.5,-0.5), (-0.5,0.5,-0.5)]),
             (0, -1, 0, SCNVector3(0,-1,0), [(-0.5,-0.5,-0.5), (0.5,-0.5,-0.5), (0.5,-0.5,0.5), (-0.5,-0.5,0.5)]),
@@ -201,39 +304,41 @@ class CraftController: ObservableObject {
             (1, 0, 0, SCNVector3(1,0,0), [(0.5,-0.5,0.5), (0.5,-0.5,-0.5), (0.5,0.5,-0.5), (0.5,0.5,0.5)]),
             (-1, 0, 0, SCNVector3(-1,0,0), [(-0.5,-0.5,-0.5), (-0.5,-0.5,0.5), (-0.5,0.5,0.5), (-0.5,0.5,-0.5)])
         ]
+        let uvs = [CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 1), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 0)]
         
         for blockType in BlockType.allCases {
-            var verts: [SCNVector3] = []
-            var norms: [SCNVector3] = []
-            var indices: [Int32] = []
-            
-            for (key, type) in worldData where type == blockType {
-                let p = key.split(separator: "_").compactMap { Int($0) }
-                guard p.count == 3 else { continue }
-                let x = p[0], y = p[1], z = p[2]
-                
-                for f in faces where worldData["\(x + f.dx)_\(y + f.dy)_\(z + f.dz)"] == nil {
-                    let base = Int32(verts.count)
-                    for c in f.corners {
-                        verts.append(SCNVector3(Float(x) + c.0, Float(y) + c.1, Float(z) + c.2))
-                        norms.append(f.norm)
+            var verts: [SCNVector3] = [], norms: [SCNVector3] = [], texs: [CGPoint] = [], indices: [Int32] = []
+            for lx in 0..<16 {
+                for lz in 0..<16 {
+                    let x = startX + lx, z = startZ + lz
+                    for y in -5...16 where worldData["\(x)_\(y)_\(z)"] == blockType {
+                        for f in faces {
+                            let neighbor = worldData["\(x + f.dx)_\(y + f.dy)_\(z + f.dz)"]
+                            if neighbor == nil || (blockType != .water && neighbor == .water) {
+                                let base = Int32(verts.count)
+                                for (idx, c) in f.corners.enumerated() {
+                                    verts.append(SCNVector3(Float(x) + c.0, Float(y) + c.1, Float(z) + c.2))
+                                    norms.append(f.norm); texs.append(uvs[idx])
+                                }
+                                indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+                            }
+                        }
                     }
-                    indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
                 }
             }
-            
             guard !verts.isEmpty else { continue }
-            let geo = SCNGeometry(
-                sources: [SCNGeometrySource(vertices: verts), SCNGeometrySource(normals: norms)],
-                elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)]
-            )
-            let mat = SCNMaterial()
-            mat.diffuse.contents = blockType.uiColor
-            geo.materials = [mat]
-            
-            let subNode = SCNNode(geometry: geo)
-            chunkNode.addChildNode(subNode)
+            let geo = SCNGeometry(sources: [SCNGeometrySource(vertices: verts), SCNGeometrySource(normals: norms), SCNGeometrySource(textureCoordinates: texs)], elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+            if let mat = materialsCache[blockType] { geo.materials = [mat] }
+            container.addChildNode(SCNNode(geometry: geo))
         }
+        return container
+    }
+    func rebuildSingleChunk(atX x: Int, z: Int) {
+        let coord = chunkFor(x: x, z: z)
+        loadedChunks[coord]?.removeFromParentNode()
+        let node = buildChunkNode(coord)
+        scene.rootNode.addChildNode(node)
+        loadedChunks[coord] = node
     }
     
     func handleWorldTouch(at point: CGPoint, in scnView: SCNView?, place: Bool) {
@@ -243,17 +348,22 @@ class CraftController: ObservableObject {
         let n = hit.worldNormal, w = hit.worldCoordinates
         if place {
             let bx = Int(round(w.x + n.x * 0.5)), by = Int(round(w.y + n.y * 0.5)), bz = Int(round(w.z + n.z * 0.5))
-            if worldData["\(bx)_\(by)_\(bz)"] == nil {
+            if worldData["\(bx)_\(by)_\(bz)"] == nil || worldData["\(bx)_\(by)_\(bz)"] == .water {
                 worldData["\(bx)_\(by)_\(bz)"] = selectedBlock
-                rebuildChunkMesh()
+                rebuildSingleChunk(atX: bx, z: bz)
             }
         } else {
             let bx = Int(round(w.x - n.x * 0.5)), by = Int(round(w.y - n.y * 0.5)), bz = Int(round(w.z - n.z * 0.5))
             if worldData.removeValue(forKey: "\(bx)_\(by)_\(bz)") != nil {
-                rebuildChunkMesh()
+                rebuildSingleChunk(atX: bx, z: bz)
+                if bx % 16 == 0 { rebuildSingleChunk(atX: bx - 1, z: bz) }
+                if (bx + 1) % 16 == 0 { rebuildSingleChunk(atX: bx + 1, z: bz) }
+                if bz % 16 == 0 { rebuildSingleChunk(atX: bx, z: bz - 1) }
+                if (bz + 1) % 16 == 0 { rebuildSingleChunk(atX: bx, z: bz + 1) }
             }
         }
     }
+    
     func pressJump() {
         let now = Date()
         if now.timeIntervalSince(lastJumpTime) < 0.32 {
@@ -273,8 +383,10 @@ class CraftController: ObservableObject {
         
         let nextX = playerPos.x + dx, nextZ = playerPos.z + dz
         let footY = Int(floor(playerPos.y - 1.4))
-        if worldData["\(Int(round(nextX)))_\(footY + 1)_\(Int(round(playerPos.z)))"] == nil { playerPos.x = nextX }
-        if worldData["\(Int(round(playerPos.x)))_\(footY + 1)_\(Int(round(nextZ)))"] == nil { playerPos.z = nextZ }
+        let bX = worldData["\(Int(round(nextX)))_\(footY + 1)_\(Int(round(playerPos.z)))"]
+        let bZ = worldData["\(Int(round(playerPos.x)))_\(footY + 1)_\(Int(round(nextZ)))"]
+        if bX == nil || bX == .water { playerPos.x = nextX }
+        if bZ == nil || bZ == .water { playerPos.z = nextZ }
         
         if isFlying {
             let targetVelY: Float = holdingUp ? 0.15 : (holdingDown ? -0.15 : 0)
@@ -284,11 +396,16 @@ class CraftController: ObservableObject {
             velY -= 0.014; playerPos.y += velY
             let gx = Int(round(playerPos.x)), gz = Int(round(playerPos.z))
             var groundTop: Float = -50
-            for y in -15...25 where worldData["\(gx)_\(y)_\(gz)"] != nil { groundTop = max(groundTop, Float(y) + 0.5) }
+            for y in -10...25 {
+                if let t = worldData["\(gx)_\(y)_\(gz)"], t != .water {
+                    groundTop = max(groundTop, Float(y) + 0.5)
+                }
+            }
             let eyeHeight: Float = isSneaking ? 1.25 : 1.65
             if playerPos.y - eyeHeight <= groundTop { playerPos.y = groundTop + eyeHeight; velY = 0 }
         }
         cameraNode.position = playerPos
+        updateChunksAroundPlayer()
     }
     
     func look(dx: Float, dy: Float) {
@@ -297,7 +414,6 @@ class CraftController: ObservableObject {
         cameraNode.eulerAngles = SCNVector3(pitch, yaw, 0)
     }
 }
-
 struct CraftGameView: View {
     let flatWorld: Bool, seed: Int, onExit: () -> Void
     @StateObject private var ctrl = CraftController()
@@ -348,20 +464,27 @@ struct CraftGameView: View {
                         
                         Spacer()
                         
-                        HStack(spacing: 6) {
-                            ForEach(BlockType.allCases, id: \.self) { b in
-                                Button(action: { currentBlock = b; ctrl.selectedBlock = b }) {
-                                    VStack(spacing: 4) {
-                                        RoundedRectangle(cornerRadius: 6).fill(b.swiftColor).frame(width: 24, height: 24)
-                                        Text(b.title).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundColor(.white)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(BlockType.allCases, id: \.self) { b in
+                                    Button(action: { currentBlock = b; ctrl.selectedBlock = b }) {
+                                        VStack(spacing: 4) {
+                                            Image(uiImage: b.makePixelTexture())
+                                                .interpolation(.none)
+                                                .resizable()
+                                                .frame(width: 24, height: 24)
+                                                .cornerRadius(5)
+                                            Text(b.title).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundColor(.white)
+                                        }
+                                        .frame(width: 48, height: 52)
+                                        .background(currentBlock == b ? Color.white.opacity(0.25) : Color.clear)
+                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(currentBlock == b ? Color.white : Color.clear, lineWidth: 2))
+                                        .cornerRadius(10)
                                     }
-                                    .frame(width: 48, height: 52)
-                                    .background(currentBlock == b ? Color.white.opacity(0.25) : Color.clear)
-                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(currentBlock == b ? Color.white : Color.clear, lineWidth: 2))
-                                    .cornerRadius(10)
                                 }
                             }
                         }
+                        .frame(maxWidth: 320)
                         .padding(6).background(.ultraThinMaterial).cornerRadius(14)
                         
                         Spacer()
