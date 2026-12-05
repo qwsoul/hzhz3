@@ -176,7 +176,7 @@ class CraftController: ObservableObject {
     
     var isFlatWorld = false
     var currentSeed = 1000
-    var lastChunkCoord = ChunkCoord(cx: 99999, cz: 99999)
+    var isBuildingChunk = false
     
     var playerPos = SCNVector3(0, 10, 10)
     var velY: Float = 0
@@ -195,7 +195,7 @@ class CraftController: ObservableObject {
         worldData.removeAll()
         loadedChunks.removeAll()
         generatedChunks.removeAll()
-        lastChunkCoord = ChunkCoord(cx: 99999, cz: 99999)
+        isBuildingChunk = false
         
         for b in BlockType.allCases {
             let mat = SCNMaterial()
@@ -214,15 +214,14 @@ class CraftController: ObservableObject {
         scene.rootNode.addChildNode(amb)
         
         playerPos = SCNVector3(0, 10, 10); velY = 0; isFlying = false
-        updateChunksAroundPlayer(force: true)
+        updateChunksAroundPlayer()
         isReady = true
     }
     func chunkFor(x: Int, z: Int) -> ChunkCoord {
         ChunkCoord(cx: Int(floor(Double(x) / 16.0)), cz: Int(floor(Double(z) / 16.0)))
     }
     
-    var isBuildingChunk = false
-    func updateChunksAroundPlayer(force: Bool = false) {
+    func updateChunksAroundPlayer() {
         if isBuildingChunk { return }
         let cur = chunkFor(x: Int(round(playerPos.x)), z: Int(round(playerPos.z)))
         
@@ -253,7 +252,7 @@ class CraftController: ObservableObject {
             }
         }
     }
-
+    
     func generateChunkDataIfNeeded(_ coord: ChunkCoord) {
         if generatedChunks.contains(coord) { return }
         generatedChunks.insert(coord)
@@ -318,7 +317,7 @@ class CraftController: ObservableObject {
             for lx in 0..<16 {
                 for lz in 0..<16 {
                     let x = startX + lx, z = startZ + lz
-                    for y in -5...16 where worldData["\(x)_\(y)_\(z)"] == blockType {
+                    for y in -4...15 where worldData["\(x)_\(y)_\(z)"] == blockType {
                         for f in faces {
                             let neighbor = worldData["\(x + f.dx)_\(y + f.dy)_\(z + f.dz)"]
                             if neighbor == nil || (blockType != .water && neighbor == .water) {
@@ -344,7 +343,10 @@ class CraftController: ObservableObject {
         let coord = chunkFor(x: x, z: z)
         loadedChunks[coord]?.removeFromParentNode()
         let node = buildChunkNode(coord)
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
         scene.rootNode.addChildNode(node)
+        SCNTransaction.commit()
         loadedChunks[coord] = node
     }
     
@@ -426,109 +428,108 @@ struct CraftGameView: View {
     @StateObject private var ctrl = CraftController()
     @State private var currentBlock: BlockType = .grass
     @State private var stickOffset: CGSize = .zero
+    let timer = Timer.publish(every: 0.02, on: .main, in: .common).autoconnect()
     
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.016)) { tl in
-            ZStack {
-                WorldViewRepresentable(
-                    scene: ctrl.scene,
-                    cameraNode: ctrl.cameraNode,
-                    onTap: { pt in interactFromScreen(pt, place: true) },
-                    onHoldTick: { pt in interactFromScreen(pt, place: false) },
-                    onPan: { dx, dy in ctrl.look(dx: Float(dx), dy: Float(dy)) }
-                ).ignoresSafeArea()
+        ZStack {
+            WorldViewRepresentable(
+                scene: ctrl.scene,
+                cameraNode: ctrl.cameraNode,
+                onTap: { pt in interactFromScreen(pt, place: true) },
+                onHoldTick: { pt in interactFromScreen(pt, place: false) },
+                onPan: { dx, dy in ctrl.look(dx: Float(dx), dy: Float(dy)) }
+            ).ignoresSafeArea()
+            
+            VStack {
+                HStack {
+                    Button(action: onExit) {
+                        Image(systemName: "pause.fill")
+                            .foregroundColor(.white).frame(width: 40, height: 40)
+                            .background(.ultraThinMaterial).cornerRadius(12)
+                    }
+                    if ctrl.isFlying {
+                        Image(systemName: "airplane")
+                            .foregroundColor(.cyan).padding(10)
+                            .background(.ultraThinMaterial).cornerRadius(12)
+                    }
+                    Spacer()
+                }.padding(.horizontal, 20).padding(.top, 14)
                 
-                VStack {
-                    HStack {
-                        Button(action: onExit) {
-                            Image(systemName: "pause.fill")
-                                .foregroundColor(.white).frame(width: 40, height: 40)
-                                .background(.ultraThinMaterial).cornerRadius(12)
-                        }
-                        if ctrl.isFlying {
-                            Image(systemName: "airplane")
-                                .foregroundColor(.cyan).padding(10)
-                                .background(.ultraThinMaterial).cornerRadius(12)
-                        }
-                        Spacer()
-                    }.padding(.horizontal, 20).padding(.top, 14)
+                Spacer()
+                
+                HStack(alignment: .bottom) {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial).frame(width: 108, height: 108)
+                        Circle().stroke(Color.white.opacity(0.25), lineWidth: 1.5).frame(width: 108, height: 108)
+                        Circle().fill(Color.white.opacity(0.85)).frame(width: 42, height: 42).offset(stickOffset)
+                    }
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        let maxR: CGFloat = 34
+                        let dx = max(-maxR, min(maxR, v.translation.width))
+                        let dy = max(-maxR, min(maxR, v.translation.height))
+                        stickOffset = CGSize(width: dx, height: dy)
+                        ctrl.joyX = Float(dx / maxR); ctrl.joyY = Float(dy / maxR)
+                    }.onEnded { _ in stickOffset = .zero; ctrl.joyX = 0; ctrl.joyY = 0 })
                     
                     Spacer()
                     
-                    HStack(alignment: .bottom) {
-                        ZStack {
-                            Circle().fill(.ultraThinMaterial).frame(width: 108, height: 108)
-                            Circle().stroke(Color.white.opacity(0.25), lineWidth: 1.5).frame(width: 108, height: 108)
-                            Circle().fill(Color.white.opacity(0.85)).frame(width: 42, height: 42).offset(stickOffset)
-                        }
-                        .gesture(DragGesture(minimumDistance: 0).onChanged { v in
-                            let maxR: CGFloat = 34
-                            let dx = max(-maxR, min(maxR, v.translation.width))
-                            let dy = max(-maxR, min(maxR, v.translation.height))
-                            stickOffset = CGSize(width: dx, height: dy)
-                            ctrl.joyX = Float(dx / maxR); ctrl.joyY = Float(dy / maxR)
-                        }.onEnded { _ in stickOffset = .zero; ctrl.joyX = 0; ctrl.joyY = 0 })
-                        
-                        Spacer()
-                        
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(BlockType.allCases, id: \.self) { b in
-                                    Button(action: { currentBlock = b; ctrl.selectedBlock = b }) {
-                                        VStack(spacing: 4) {
-                                            Image(uiImage: b.makePixelTexture())
-                                                .interpolation(.none)
-                                                .resizable()
-                                                .frame(width: 24, height: 24)
-                                                .cornerRadius(5)
-                                            Text(b.title).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundColor(.white)
-                                        }
-                                        .frame(width: 48, height: 52)
-                                        .background(currentBlock == b ? Color.white.opacity(0.25) : Color.clear)
-                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(currentBlock == b ? Color.white : Color.clear, lineWidth: 2))
-                                        .cornerRadius(10)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(BlockType.allCases, id: \.self) { b in
+                                Button(action: { currentBlock = b; ctrl.selectedBlock = b }) {
+                                    VStack(spacing: 4) {
+                                        Image(uiImage: b.makePixelTexture())
+                                            .interpolation(.none)
+                                            .resizable()
+                                            .frame(width: 24, height: 24)
+                                            .cornerRadius(5)
+                                        Text(b.title).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundColor(.white)
                                     }
+                                    .frame(width: 48, height: 52)
+                                    .background(currentBlock == b ? Color.white.opacity(0.25) : Color.clear)
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(currentBlock == b ? Color.white : Color.clear, lineWidth: 2))
+                                    .cornerRadius(10)
                                 }
                             }
                         }
-                        .frame(maxWidth: 320)
-                        .padding(6).background(.ultraThinMaterial).cornerRadius(14)
+                    }
+                    .frame(maxWidth: 320)
+                    .padding(6).background(.ultraThinMaterial).cornerRadius(14)
+                    
+                    Spacer()
+                    
+                    VStack(spacing: 12) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 20, weight: .bold)).foregroundColor(.white)
+                            .frame(width: 54, height: 54).background(.ultraThinMaterial).clipShape(Circle())
+                            .overlay(Circle().stroke(ctrl.isFlying ? Color.cyan : Color.white.opacity(0.25), lineWidth: 2))
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { _ in
+                                        if !ctrl.holdingUp { ctrl.holdingUp = true; ctrl.pressJump() }
+                                    }
+                                    .onEnded { _ in ctrl.holdingUp = false }
+                            )
                         
-                        Spacer()
-                        
-                        VStack(spacing: 12) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 20, weight: .bold)).foregroundColor(.white)
-                                .frame(width: 54, height: 54).background(.ultraThinMaterial).clipShape(Circle())
-                                .overlay(Circle().stroke(ctrl.isFlying ? Color.cyan : Color.white.opacity(0.25), lineWidth: 2))
-                                .gesture(
-                                    DragGesture(minimumDistance: 0)
-                                        .onChanged { _ in
-                                            if !ctrl.holdingUp { ctrl.holdingUp = true; ctrl.pressJump() }
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 20, weight: .bold)).foregroundColor(ctrl.isSneaking ? .yellow : .white)
+                            .frame(width: 54, height: 54).background(.ultraThinMaterial).clipShape(Circle())
+                            .overlay(Circle().stroke(ctrl.isSneaking ? Color.yellow : Color.white.opacity(0.25), lineWidth: 2))
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { _ in
+                                        if !ctrl.holdingDown {
+                                            ctrl.holdingDown = true
+                                            if !ctrl.isFlying { ctrl.isSneaking.toggle() }
                                         }
-                                        .onEnded { _ in ctrl.holdingUp = false }
-                                )
-                            
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 20, weight: .bold)).foregroundColor(ctrl.isSneaking ? .yellow : .white)
-                                .frame(width: 54, height: 54).background(.ultraThinMaterial).clipShape(Circle())
-                                .overlay(Circle().stroke(ctrl.isSneaking ? Color.yellow : Color.white.opacity(0.25), lineWidth: 2))
-                                .gesture(
-                                    DragGesture(minimumDistance: 0)
-                                        .onChanged { _ in
-                                            if !ctrl.holdingDown {
-                                                ctrl.holdingDown = true
-                                                if !ctrl.isFlying { ctrl.isSneaking.toggle() }
-                                            }
-                                        }
-                                        .onEnded { _ in ctrl.holdingDown = false }
-                                )
-                        }
-                    }.padding(.horizontal, 20).padding(.bottom, 14)
-                }
+                                    }
+                                    .onEnded { _ in ctrl.holdingDown = false }
+                            )
+                    }
+                }.padding(.horizontal, 20).padding(.bottom, 14)
             }
-            .onChange(of: tl.date) { _, _ in ctrl.tickPhysics() }
         }
+        .onReceive(timer) { _ in ctrl.tickPhysics() }
         .onAppear { ctrl.buildWorld(flat: flatWorld, seed: seed) }
     }
     
