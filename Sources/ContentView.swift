@@ -221,10 +221,8 @@ class CraftController: ObservableObject {
         ChunkCoord(cx: Int(floor(Double(x) / 16.0)), cz: Int(floor(Double(z) / 16.0)))
     }
     
-    func updateChunksAroundPlayer(force: Bool = false) {
+        func updateChunksAroundPlayer(force: Bool = false) {
         let cur = chunkFor(x: Int(round(playerPos.x)), z: Int(round(playerPos.z)))
-        if !force && cur == lastChunkCoord { return }
-        lastChunkCoord = cur
         
         var needed: Set<ChunkCoord> = []
         for dx in -1...1 {
@@ -238,47 +236,55 @@ class CraftController: ObservableObject {
             loadedChunks.removeValue(forKey: coord)
         }
         
+        if force {
+            generateChunkDataIfNeeded(cur)
+            let node = buildChunkNode(cur)
+            scene.rootNode.addChildNode(node)
+            loadedChunks[cur] = node
+            return
+        }
+        
         for coord in needed where loadedChunks[coord] == nil {
             generateChunkDataIfNeeded(coord)
             let node = buildChunkNode(coord)
             scene.rootNode.addChildNode(node)
             loadedChunks[coord] = node
+            break
         }
     }
     
     func generateChunkDataIfNeeded(_ coord: ChunkCoord) {
         if generatedChunks.contains(coord) { return }
         generatedChunks.insert(coord)
-        let s = Double(currentSeed)
+        let s = Double(currentSeed % 1000)
         let startX = coord.cx * 16, startZ = coord.cz * 16
         
         let forestWave = sin(Double(coord.cx) * 0.9 + s) * cos(Double(coord.cz) * 0.9 - s)
-        let hasForest = !isFlatWorld && (forestWave > 0.15)
+        let hasForest = !isFlatWorld && (forestWave > 0.1)
         
         for lx in 0..<16 {
             for lz in 0..<16 {
                 let x = startX + lx, z = startZ + lz
                 if isFlatWorld {
-                    for y in -2...0 {
-                        worldData["\(x)_\(y)_\(z)"] = (y == 0) ? .grass : (y == -1 ? .dirt : .stone)
-                    }
+                    worldData["\(x)_0_\(z)"] = .grass
+                    worldData["\(x)_-1_\(z)"] = .dirt
                     continue
                 }
                 
                 let n1 = sin(Double(x) * 0.14 + s) * cos(Double(z) * 0.14 - s)
                 let n2 = sin(Double(x + z) * 0.08 + s * 0.5)
-                let h = max(-3, Int((n1 + n2) * 4.2))
+                let h = max(-2, min(8, Int((n1 + n2) * 3.8)))
                 
                 if h <= -1 {
-                    for y in -4...h { worldData["\(x)_\(y)_\(z)"] = (y == h) ? .sand : .stone }
+                    for y in -2...h { worldData["\(x)_\(y)_\(z)"] = (y == h) ? .sand : .stone }
                     for wy in (h + 1)...(-1) { worldData["\(x)_\(wy)_\(z)"] = .water }
                 } else {
-                    for y in -4...h {
+                    for y in -2...h {
                         let topType: BlockType = (h == 0) ? .sand : .grass
                         worldData["\(x)_\(y)_\(z)"] = (y == h) ? topType : (y >= h - 1 ? .dirt : .stone)
                     }
                     
-                    if hasForest && h >= 1 && lx > 1 && lx < 14 && lz > 1 && lz < 14 {
+                    if hasForest && h >= 1 && lx > 2 && lx < 13 && lz > 2 && lz < 13 {
                         let tNoise = abs(sin(Double(x) * 12.9898 + Double(z) * 78.233 + s) * 43758.5453)
                         if (tNoise - floor(tNoise)) < 0.045 && worldData["\(x - 1)_\(h + 1)_\(z)"] == nil && worldData["\(x)_\(h + 1)_\(z - 1)"] == nil {
                             for ty in 1...3 { worldData["\(x)_\(h + ty)_\(z)"] = .wood }
