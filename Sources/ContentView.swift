@@ -221,7 +221,9 @@ class CraftController: ObservableObject {
         ChunkCoord(cx: Int(floor(Double(x) / 16.0)), cz: Int(floor(Double(z) / 16.0)))
     }
     
-        func updateChunksAroundPlayer(force: Bool = false) {
+    var isBuildingChunk = false
+    func updateChunksAroundPlayer(force: Bool = false) {
+        if isBuildingChunk { return }
         let cur = chunkFor(x: Int(round(playerPos.x)), z: Int(round(playerPos.z)))
         
         var needed: Set<ChunkCoord> = []
@@ -236,23 +238,22 @@ class CraftController: ObservableObject {
             loadedChunks.removeValue(forKey: coord)
         }
         
-        if force {
-            generateChunkDataIfNeeded(cur)
-            let node = buildChunkNode(cur)
-            scene.rootNode.addChildNode(node)
-            loadedChunks[cur] = node
-            return
-        }
-        
-        for coord in needed where loadedChunks[coord] == nil {
-            generateChunkDataIfNeeded(coord)
-            let node = buildChunkNode(coord)
-            scene.rootNode.addChildNode(node)
-            loadedChunks[coord] = node
-            break
+        if let nextCoord = needed.first(where: { loadedChunks[$0] == nil }) {
+            isBuildingChunk = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.generateChunkDataIfNeeded(nextCoord)
+                let node = self.buildChunkNode(nextCoord)
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = 0
+                self.scene.rootNode.addChildNode(node)
+                SCNTransaction.commit()
+                self.loadedChunks[nextCoord] = node
+                self.isBuildingChunk = false
+            }
         }
     }
-    
+
     func generateChunkDataIfNeeded(_ coord: ChunkCoord) {
         if generatedChunks.contains(coord) { return }
         generatedChunks.insert(coord)
